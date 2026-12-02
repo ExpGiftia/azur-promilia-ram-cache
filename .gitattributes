@@ -1,0 +1,6 @@
+*.ps1 -text whitespace=cr-at-eol
+*.bat -text
+*.cer -text
+*.exe -text
+*.md text eol=lf
+LICENSE text eol=lf
