@@ -6,6 +6,19 @@
 
 将已存在的《蓝色星原：旅谣》着色器缓存目录联接到 Windows 内存盘。默认上限 1 GB，可在安装时调整为 1024–8192 MB。动态模式按写入量分配虚拟内存，并在删除数据后尝试回收空闲内存。
 
+[下载图形助手正式版 v1.1.0（ZIP / 7z）](https://github.com/ExpGiftia/azur-promilia-ram-cache/releases/tag/v1.1.0)
+
+<details>
+<summary>查看全部版本（按版本号从高到低）</summary>
+
+| 版本 | 发布方式 |
+| --- | --- |
+| [v1.1.0](https://github.com/ExpGiftia/azur-promilia-ram-cache/releases/tag/v1.1.0) | 图形助手正式版 |
+| [v1.1.0-beta.1](https://github.com/ExpGiftia/azur-promilia-ram-cache/tree/v1.1.0-beta.1) | 图形助手测试标签 |
+| [v1.0.0](https://github.com/ExpGiftia/azur-promilia-ram-cache/releases/tag/v1.0.0) | 文字菜单正式版 |
+
+</details>
+
 ## 使用
 
 完整解压后双击 `启动.bat`，在 UAC 中确认打开图形助手。右上角可切换跟随系统、浅色和深色，详情栏支持选中复制。原文字菜单入口为 `命令行.bat`。
