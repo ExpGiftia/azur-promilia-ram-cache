@@ -1,10 +1,12 @@
-﻿[CmdletBinding()]
+﻿# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+[CmdletBinding()]
 param(
     [ValidateSet('Menu','Setup','Rebuild','Clean','Restore','Status','ArmRelease','StartDisk','StopDisk')]
     [string]$Action = 'Menu',
     [int]$SizeMB = 1024,
     [string]$CallerSid = '',
     [switch]$Force,
+    [switch]$NoPause,
     [switch]$Manual
 )
 $ErrorActionPreference = 'Stop'
@@ -285,14 +287,14 @@ try {
         EnsureDisk $state
         try { PrepareLinks $state } catch { try { RestoreLinks $state } catch { Log ('恢复目录失败：' + $_.Exception.Message) }; throw }
         Write-Host '内存盘已启动。'
-        Read-Host '按 Enter 返回' | Out-Null
+        if (-not $NoPause) { Read-Host '按 Enter 返回' | Out-Null }
         return
     }
     if ($Action -eq 'StopDisk') {
         RestoreLinks $state
         DetachDisk $state
         Write-Host '内存盘已释放，配置保留，可再次手动启动。'
-        Read-Host '按 Enter 返回' | Out-Null
+        if (-not $NoPause) { Read-Host '按 Enter 返回' | Out-Null }
         return
     }
     if ($Action -eq 'ArmRelease') {
@@ -301,7 +303,7 @@ try {
             SaveState $state
             Log '已取消游戏结束后自动释放。'
             Write-Host '已取消游戏结束后自动释放。'
-            Read-Host '按 Enter 返回' | Out-Null
+            if (-not $NoPause) { Read-Host '按 Enter 返回' | Out-Null }
             return
         }
         if (-not (RunningClient)) { throw '请先启动游戏，再选择游戏结束后释放。' }
@@ -312,7 +314,7 @@ try {
         SaveState $state
         Log '已设置游戏和启动器退出后自动还原并释放。'
         Write-Host '已启用。本局游戏和启动器全部退出后，清理任务将在约 5 分钟内还原目录并释放内存盘。下次需要重新安装。'
-        Read-Host '按 Enter 返回' | Out-Null
+        if (-not $NoPause) { Read-Host '按 Enter 返回' | Out-Null }
         return
     }
     if ($Action -eq 'Rebuild') {
@@ -368,15 +370,15 @@ try {
     }
     Log ('错误：' + $_.Exception.Message)
     Write-Warning $_.Exception.Message
-    if ($Action -in 'Setup','Restore','ArmRelease','StartDisk','StopDisk') { Read-Host '按 Enter 返回' | Out-Null }
+    if ($Action -in 'Setup','Restore','ArmRelease','StartDisk','StopDisk') { if (-not $NoPause) { Read-Host '按 Enter 返回' | Out-Null } }
     exit 1
 }
 
 # SIG # Begin signature block
 # MIIHbwYJKoZIhvcNAQcCoIIHYDCCB1wCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCjt6pSBaNtIyAP
-# colzm6W8CNs2/D+TymExcNQ85TzzCKCCBEYwggRCMIICqqADAgECAhAkrpYa0MrH
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCD+IKr40dp2WfBw
+# 2QJx4YsWSHyJUaSRSNYvLZkkFP9V+aCCBEYwggRCMIICqqADAgECAhAkrpYa0MrH
 # uEf6P6t3S1+IMA0GCSqGSIb3DQEBCwUAMDkxNzA1BgNVBAMMLkV4cEdpZnRpYSBB
 # enVyIFByb21pbGlhIE9wdGltaXplciBDb2RlIFNpZ25pbmcwHhcNMjYxMTMwMjMz
 # ODEzWhcNMjkxMTMwMjM0ODEzWjA5MTcwNQYDVQQDDC5FeHBHaWZ0aWEgQXp1ciBQ
@@ -403,14 +405,14 @@ try {
 # dGlhIEF6dXIgUHJvbWlsaWEgT3B0aW1pemVyIENvZGUgU2lnbmluZwIQJK6WGtDK
 # x7hH+j+rd0tfiDANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3AgEMMQowCKAC
 # gAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisGAQQBgjcCAQsx
-# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDkDdzVfoHngxQwBGsKXB5q
-# TaK/jJtt4/bK6tpOTFmJBDANBgkqhkiG9w0BAQEFAASCAYDKdbrqGIaIu11xFNQx
-# OSGk/7iBs/tUtbYOTqU2lnHnWpnJakCBUXtC4ozdKCXxfRp+bILCy2QbxfpZ5vu6
-# SoNVayZ0CutZb30ID1CLMI5ZUEElwbW6PnBC9BrHnj8gaR9vm2FyteVXpxSXmh98
-# n29HKH5OqD4LZKe0CP0r7WmMNROdgUoCHgWzPnz+DkF6PZx6wX7Hd1WUortzw4d7
-# ARDaqCINQyE9KQn2ScCiLtk2PzDNI8vazXk5uYAyja3CeIodlwG0SJYfDPWNIuTI
-# L7u3A3Mcym7jTP572y7WQ+F2iT7Uxc7zTYfHjPBfGib2oqiWIxgQFYDyE9bcPOtO
-# cxeFlzM4cUlQUqqbOhBrXcKCi3jBQRRUmTQwT7hEC0QZVZMUUkp1EC8LGsYnI0a9
-# 0/iOC0ddUP4xivskQr/kOTIyv7vl/brw1mxxwJjlCoQ0lzux3mTFbNPt/T9cmLbB
-# GuGWpaIIYvcdGGXeTdqv32J24dbEq1gUQUbYFu68g0AqZuA=
+# DjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCpPrkb1ILr0wabt3esO+B/
+# slg+ZAJLcekyMQYpWxUudjANBgkqhkiG9w0BAQEFAASCAYCmqyfa+bXtMx+iyduV
+# +A3H/ruoj0s69TZ89NGCy6DUOyk1wLyZhJRhfgybZDfKXJKYb41P7qjZCf0xkdy/
+# vh/V/UGtZAJ/FUtznzOwSjbil6extvuqyLbtCBFy6wTwueL6bEjKvvhS7Q3NSHZi
+# CfuOgXbMZwENvpTdvT/r6l20SvpicDA5lPE1KH8cWkoexanWzu6i8Ya8cp1KMVOQ
+# 9BIut5NYHbzcIhKU/oRf2AGLIQtwiw+wkPKp5g+MeztS2gKa9Gwt25R+0x9AUDW/
+# zz+xkT+8CS7h1zhfGHNOWnKVKSpr0Ow3wbqCfZ2609uSZC7ueX7ymjoW5+t7jZfh
+# 1WCowOHgX85t59TaNlA4a9T83gAHk1zTALd92pGcQlatWPS0Ca1gjQcVsJd+xjg3
+# VbsPZg23XFDSNK/PYb2E39BSRRg7laomTXpGTVJ0V4NoGApAP+zQnp764wqc9rEt
+# NKyFVmKXqDgEhBZ8I6Fx/87GuZZ2vJtlpFiNmERnzvBLW3I=
 # SIG # End signature block
