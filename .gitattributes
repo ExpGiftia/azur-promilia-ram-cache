@@ -1,5 +1,5 @@
 *.ps1 -text whitespace=cr-at-eol
-*.bat -text
+*.bat -text whitespace=cr-at-eol
 *.cer -text
 *.exe -text
 *.md text eol=lf
