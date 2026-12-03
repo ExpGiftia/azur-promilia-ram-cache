@@ -1,13 +1,33 @@
 ﻿# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([switch]$SmokeTest, [string]$CallerSid)
+param([switch]$SmokeTest, [string]$CallerSid, [int]$ElevationAttempt = 0)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($CallerSid -and $identity.User.Value -ne $CallerSid) { throw '请使用当前 Windows 账户确认管理员权限。' }
-if (-not $SmokeTest -and -not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole('Administrator')) {
-    $child = Start-Process "$PSHOME\powershell.exe" -Verb RunAs -ArgumentList @('-STA','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('"{0}"' -f $PSCommandPath),'-CallerSid',$identity.User.Value) -PassThru
+$isAdmin = ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $SmokeTest -and -not $isAdmin) {
+    # 提权后仍未取得管理员权限：就地停止，绝不再次拉起自身。
+    if ($ElevationAttempt -ge 1) {
+        [Windows.MessageBox]::Show('已以管理员身份重新启动，但仍没有管理员权限，已停止自动提权。请检查安全软件拦截，或右键选择“以管理员身份运行”。','蓝色星原 · 内存盘','OK','Error') | Out-Null
+        exit 1
+    }
+    # 20 秒内同一用户只发起一次提权，避免双击或失败重试叠出多个实例。
+    $marker = Join-Path $env:TEMP ('AzurPromiliaRamCache-elevate-' + $identity.User.Value + '.marker')
+    $recent = (Test-Path -LiteralPath $marker) -and (((Get-Date) - (Get-Item -LiteralPath $marker).LastWriteTime).TotalSeconds -lt 20)
+    if ($recent) {
+        [Windows.MessageBox]::Show('内存盘工具正在请求管理员权限，已忽略本次重复启动。','蓝色星原 · 内存盘','OK','Information') | Out-Null
+        exit 0
+    }
+    try { [IO.File]::WriteAllText($marker, (Get-Date -Format s)) } catch { }
+    try {
+        Start-Process "$PSHOME\powershell.exe" -Verb RunAs -ArgumentList @('-STA','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('"{0}"' -f $PSCommandPath),'-CallerSid',$identity.User.Value,'-ElevationAttempt','1') -PassThru | Out-Null
+    } catch {
+        Remove-Item -LiteralPath $marker -ErrorAction SilentlyContinue
+        [Windows.MessageBox]::Show(('无法请求管理员权限：' + $_.Exception.Message),'蓝色星原 · 内存盘','OK','Error') | Out-Null
+        exit 1
+    }
     return
 }
-Add-Type -AssemblyName PresentationFramework
 $backend = Join-Path $PSScriptRoot 'RamCache.ps1'
 $window = [Windows.Markup.XamlReader]::Parse(@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" SizeToContent="WidthAndHeight" WindowStartupLocation="CenterScreen" Title="蓝色星原 · 内存盘" FontFamily="Microsoft YaHei UI">
@@ -15,7 +35,7 @@ $window = [Windows.Markup.XamlReader]::Parse(@'
 <Style TargetType="Button"><Setter Property="Margin" Value="0,4,8,4"/><Setter Property="Padding" Value="12,8"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Name="Shell" Background="{DynamicResource Tile}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Blue}"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Blue}"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
 </Window.Resources>
 <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="14" Padding="24"><StackPanel Width="525" TextElement.Foreground="{DynamicResource Ink}">
-<DockPanel Name="Header"><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Name="Theme"/><Button Name="CloseButton" Content="关闭"/></StackPanel><TextBlock FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" Text="蓝色星原 · 内存盘"/></DockPanel>
+<DockPanel Name="Header"><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Name="Abort" Content="结束任务" Visibility="Collapsed"/><Button Name="Theme"/><Button Name="CloseButton" Content="关闭"/></StackPanel><TextBlock FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" Text="蓝色星原 · 内存盘"/></DockPanel>
 <TextBlock Text="安装设置" Margin="0,18,0,6" FontWeight="SemiBold"/>
 <StackPanel Orientation="Horizontal"><TextBlock VerticalAlignment="Center" Text="容量 (MB)"/><TextBox Name="SizeBox" Text="1024" MaxLength="4" Width="65" Margin="8,0,20,0" Padding="5" Background="{DynamicResource Tile}" Foreground="{DynamicResource Ink}" BorderBrush="{DynamicResource Edge}"/><CheckBox Name="Auto" VerticalAlignment="Center" Foreground="{DynamicResource Ink}" Content="登录后自动重建"/></StackPanel>
 <WrapPanel Name="Actions" Margin="0,12,0,0"><Button Name="Setup" Foreground="{DynamicResource Blue}" Content="安装并迁移"/><Button Name="Status" Content="查看状态"/><Button Name="StartDisk" Content="手动启动"/><Button Name="StopDisk" Content="手动释放"/><Button Name="Clean" Content="清理缓存"/><Button Name="ArmRelease" Content="切换游戏结束后释放"/><Button Name="Restore" Content="还原并移除配置"/></WrapPanel>
@@ -24,7 +44,7 @@ $window = [Windows.Markup.XamlReader]::Parse(@'
 <StackPanel Orientation="Horizontal" Name="ConfirmBar" Visibility="Collapsed"><Button Name="Confirm" Content="确认操作"/><Button Name="Cancel" Content="取消"/></StackPanel>
 </StackPanel></Border></Window>
 '@)
-foreach ($name in 'Theme','CloseButton','Header','Details','SizeBox','Auto','Actions','StateText','ConfirmBar','Confirm','Cancel') { Set-Variable $name ($window.FindName($name)) }
+foreach ($name in 'Theme','Abort','CloseButton','Header','Details','SizeBox','Auto','Actions','StateText','ConfirmBar','Confirm','Cancel') { Set-Variable $name ($window.FindName($name)) }
 $modes = @('跟随系统','浅色','深色')
 $mode = 0
 function Paint {
@@ -37,9 +57,27 @@ function Paint {
 }
 function SetBusy([bool]$busy) {
     $Actions.IsEnabled = $SizeBox.IsEnabled = $Auto.IsEnabled = -not $busy
+    $Abort.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
 }
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(150)
+$script:started = Get-Date
+$script:limitSec = 0
+function StopWorker {
+    if (-not $script:worker) { return }
+    $timer.Stop()
+    # taskkill /T 结束整个子进程树，避免 7z、imdisk 等孙进程留在后台。
+    $kill = [Diagnostics.ProcessStartInfo]::new('taskkill.exe', ('/T /F /PID ' + $script:worker.Id))
+    $kill.UseShellExecute = $false
+    $kill.CreateNoWindow = $true
+    try { [Diagnostics.Process]::Start($kill).WaitForExit(5000) | Out-Null } catch { }
+    try { if (-not $script:worker.HasExited) { $script:worker.Kill() } } catch { }
+    try { $script:worker.Dispose() } catch { }
+    $script:worker = $null
+    $script:stdout = $null
+    $script:stderr = $null
+    SetBusy $false
+}
 function RunAction($action) {
     try {
         $script:pending = $null
@@ -64,6 +102,9 @@ function RunAction($action) {
         $script:worker = [Diagnostics.Process]::Start($info)
         $script:stdout = $worker.StandardOutput.ReadToEndAsync()
         $script:stderr = $worker.StandardError.ReadToEndAsync()
+        $script:started = Get-Date
+        $script:timedOut = $false
+        $script:limitSec = if ($action -eq 'Setup') { 900 } elseif ($action -eq 'Clean') { 600 } else { 300 }
         SetBusy $true
         $StateText.Text = '正在执行 · ' + $window.FindName($action).Content
         $Details.Clear()
@@ -71,12 +112,22 @@ function RunAction($action) {
     } catch { SetBusy $false; $StateText.Text = '操作未启动'; $Details.Text = $_.Exception.Message }
 }
 $timer.Add_Tick({
-    if (!$worker.HasExited -or !$stdout.IsCompleted -or !$stderr.IsCompleted) { return }
+    if (!$worker.HasExited -or !$stdout.IsCompleted -or !$stderr.IsCompleted) {
+        $waited = [int]((Get-Date) - $script:started).TotalSeconds
+        if ($script:limitSec -gt 0 -and $waited -ge $script:limitSec -and -not $script:timedOut) {
+            $script:timedOut = $true
+            $StateText.Text = '操作超时 · 可结束任务'
+            $Details.Text = ('等待 {0} 秒后仍未完成。可以继续等待，或点“结束任务”强制结束；强制结束可能留下未完成的状态。' -f $waited)
+        }
+        return
+    }
     $timer.Stop()
     $Details.Text = ($stdout.Result + [Environment]::NewLine + $stderr.Result).Trim()
     $StateText.Text = if ($worker.ExitCode -eq 0) { '操作已完成' } else { '操作未完成，请查看详情' }
     $worker.Dispose()
     $script:worker = $null
+    $script:stdout = $null
+    $script:stderr = $null
     SetBusy $false
 })
 $prompts = @{Setup='将备份现有缓存目录并迁移到内存盘。'; StopDisk='将恢复原缓存目录，释放内存盘并保留配置。'; Restore='将恢复原目录、释放内存盘并移除计划任务和安装记录。'; ArmRelease='此操作会切换自动释放。启用后，游戏和启动器退出时会还原并移除配置。'; Clean='将清理空闲缓存。若已启用游戏结束后释放，空闲时将执行完整还原。'}
@@ -94,13 +145,37 @@ foreach ($button in $Actions.Children) {
 }
 $Confirm.Add_Click({ RunAction $script:pending })
 $Cancel.Add_Click({ $script:pending=$null; $ConfirmBar.Visibility='Collapsed'; SetBusy $false; $StateText.Text='已取消'; $Details.Clear() })
+$Abort.Add_Click({
+    if (-not $script:worker) { return }
+    $answer = [Windows.MessageBox]::Show('强制结束后台任务？安装或还原可能停在半途，之后可以重新运行对应操作。','结束任务','YesNo','Warning')
+    if ($answer -ne 'Yes') { return }
+    StopWorker
+    $StateText.Text = '任务已结束'
+    $Details.Text = '已强制结束后台任务。若它正在安装或还原，请重新运行对应操作确认状态。'
+})
 $Theme.Add_Click({ $script:mode=($script:mode+1)%3; Paint })
 $CloseButton.Add_Click({ $window.Close() })
 $Header.Add_MouseLeftButtonDown({ if ($_.OriginalSource -is [Windows.Controls.TextBlock]) { $window.DragMove() } })
-$window.Add_Closing({param($sender,$eventArgs) if ($script:worker) { $eventArgs.Cancel=$true } })
+$window.Add_Closing({param($sender,$eventArgs)
+    if (-not $script:worker) { return }
+    $eventArgs.Cancel = $true
+    if ([Windows.MessageBox]::Show('后台任务仍在运行，是否结束任务并关闭？','结束任务','YesNo','Warning') -ne 'Yes') { return }
+    StopWorker
+    $eventArgs.Cancel = $false
+})
 $window.Add_Activated({ Paint })
 Paint
 $Details.Text = '首次使用请选择“安装并迁移”。已安装可查看状态或手动启动。'
+try {
+    $savedState = Join-Path (Join-Path (Join-Path $env:ProgramData 'AzurPromiliaRamCache') $identity.User.Value) 'state.json'
+    if (Test-Path -LiteralPath $savedState -PathType Leaf) {
+        $saved = Get-Content -LiteralPath $savedState -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($saved.cleanPaused) {
+            $StateText.Text = '自动清理已暂停'
+            $Details.Text = ('自动清理多次失败后已暂停：{0}{1}点“清理缓存”可恢复自动清理。' -f $saved.cleanPauseReason, [Environment]::NewLine)
+        }
+    }
+} catch { }
 if ($SmokeTest) {
     $window.Show()
     foreach ($script:mode in 0,1,2) { Paint; $window.UpdateLayout() }

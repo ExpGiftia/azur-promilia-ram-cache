@@ -61,7 +61,35 @@ function GetState {
     if ($state.sid -ne $sid -or $state.letter -notmatch '^[D-Z]$' -or $state.sizeMB -lt 640 -or $state.sizeMB -gt 8192) { throw '安装记录无效。' }
     return $state
 }
-function InvokeImDisk([string]$arguments) {
+# 计划任务每 5 分钟运行一次；配置类错误重试不会好转，直接暂停。
+# 文件占用（共享冲突 32/33）属于临时状态，连续 3 次仍失败才暂停。
+function Test-TransientCleanError($errorRecord) {
+    $exception = $errorRecord.Exception
+    while ($exception.InnerException) { $exception = $exception.InnerException }
+    $code = $exception.HResult -band 0xFFFF
+    return ($exception -is [IO.IOException] -and $code -in 32, 33)
+}
+function Pause-CleanTask($state, [string]$reason) {
+    $state | Add-Member -NotePropertyName cleanPaused -NotePropertyValue $true -Force
+    $state | Add-Member -NotePropertyName cleanPauseReason -NotePropertyValue $reason -Force
+    $state | Add-Member -NotePropertyName cleanPausedAt -NotePropertyValue (Get-Date -Format s) -Force
+    try { Disable-ScheduledTask -TaskName $cleanTask -ErrorAction Stop | Out-Null }
+    catch { Log ('暂停清理任务失败：' + $_.Exception.Message) }
+    Log ('自动清理已暂停：' + $reason)
+}
+function Reset-CleanFailures($state) {
+    $changed = ($null -ne $state.cleanFailures) -or $state.cleanPaused
+    if (-not $changed) { return }
+    $state | Add-Member -NotePropertyName cleanFailures -NotePropertyValue 0 -Force
+    $state | Add-Member -NotePropertyName cleanPaused -NotePropertyValue $false -Force
+    $state | Add-Member -NotePropertyName cleanPauseReason -NotePropertyValue '' -Force
+    $state.PSObject.Properties.Remove('cleanPausedAt')
+    if (Get-ScheduledTask -TaskName $cleanTask -ErrorAction SilentlyContinue) {
+        try { Enable-ScheduledTask -TaskName $cleanTask -ErrorAction Stop | Out-Null }
+        catch { Log ('恢复清理任务失败：' + $_.Exception.Message) }
+    }
+}
+function InvokeImDisk([string]$arguments, [int]$TimeoutSeconds = 20) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $imdisk
     $start.Arguments = $arguments
@@ -70,10 +98,21 @@ function InvokeImDisk([string]$arguments) {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $process = [Diagnostics.Process]::Start($start)
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
-    $process.WaitForExit()
-    return [pscustomobject]@{ExitCode = $process.ExitCode; Output = ($stdout + $stderr)}
+    try {
+        # 两路输出异步读取，避免管道写满后进程卡住；总时长由超时兜底。
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $process.Kill() } catch { }
+            throw ('ImDisk 命令超过 {0} 秒未返回，已终止：{1}' -f $TimeoutSeconds, $arguments)
+        }
+        $text = ''
+        if ($stdout.Wait(5000)) { $text += $stdout.Result }
+        if ($stderr.Wait(5000)) { $text += $stderr.Result }
+        return [pscustomobject]@{ExitCode = $process.ExitCode; Output = $text}
+    } finally {
+        $process.Dispose()
+    }
 }
 function AssertOwnDisk($state) {
     $drive = [IO.DriveInfo]::new($state.letter)
@@ -119,8 +158,9 @@ function DetachDisk($state) {
         $unexpected += @(Get-ChildItem -LiteralPath $cacheRoot -Force | Where-Object { $_.Name -notin $allowed -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
     }
     if ($unexpected.Count) { throw '内存盘存在其他文件，无法安全卸载；请先移走这些文件。' }
-    for ($attempt = 0; $attempt -lt 12; $attempt++) {
-        $output = InvokeImDisk ('-d -m {0}:' -f $state.letter)
+    $deadline = (Get-Date).AddSeconds(90)
+    for ($attempt = 0; $attempt -lt 12 -and (Get-Date) -lt $deadline; $attempt++) {
+        $output = InvokeImDisk ('-d -m {0}:' -f $state.letter) 15
         if ($output.ExitCode -eq 0 -and -not (Test-Path -LiteralPath ($state.letter + ':\'))) { return }
         Start-Sleep -Milliseconds 750
     }
@@ -329,29 +369,66 @@ try {
         }
         return
     }
-    if ($Action -eq 'Status') { $state | Format-List | Out-Host; Get-ScheduledTask -TaskName $mountTask,$cleanTask -ErrorAction SilentlyContinue | Select-Object TaskName,State | Format-Table | Out-Host; return }
+    if ($Action -eq 'Status') {
+        $state | Format-List | Out-Host
+        Get-ScheduledTask -TaskName $mountTask,$cleanTask -ErrorAction SilentlyContinue | Select-Object TaskName,State | Format-Table | Out-Host
+        if ($state.cleanPaused) {
+            Write-Host ('自动清理已暂停：' + $state.cleanPauseReason)
+            Write-Host '运行“清理缓存”成功后会自动恢复定时清理。'
+        } elseif ([int]$state.cleanFailures -gt 0) {
+            Write-Host ('上次清理未完成（连续失败 {0} 次）：{1}' -f $state.cleanFailures, $state.cleanLastError)
+        }
+        return
+    }
     if ($Action -eq 'Clean') {
         if (RunningGame) { if ($Force) { Write-Host '游戏或启动器正在运行，未清理。' }; return }
-        if ($state.releaseWhenIdle) {
-            RestoreInstallation $state
-            if ($Force) { Write-Host '已恢复原缓存目录并释放内存盘。' }
+        try {
+            if ($state.releaseWhenIdle) {
+                RestoreInstallation $state
+                if ($Force) { Write-Host '已恢复原缓存目录并释放内存盘。' }
+                return
+            }
+            if (-not (Test-Path -LiteralPath ($state.letter + ':\'))) {
+                Reset-CleanFailures $state
+                SaveState $state
+                if ($Force) { Write-Host '内存盘未启动。' }
+                return
+            }
+            AssertOwnDisk $state
+            $drive = [IO.DriveInfo]::new($state.letter)
+            if (-not $Force -and $drive.AvailableFreeSpace -ge 550MB) { return }
+            foreach ($entry in $state.entries) {
+                $link = Get-Item -LiteralPath $entry.path -Force -ErrorAction SilentlyContinue
+                if (!$link -or $link.LinkType -ne 'Junction' -or $link.Target -ine $entry.target) { throw '联接状态不符，停止清理。' }
+                Get-ChildItem -LiteralPath $entry.target -File -Force -ErrorAction Stop | ForEach-Object {
+                    if (RunningGame) { throw '检测到游戏启动，停止清理。' }
+                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
+                }
+            }
+            # 本次成功即视为问题已消失，清零计数并恢复被暂停的计划任务。
+            Reset-CleanFailures $state
+            SaveState $state
+            Log '空闲时清理了内存盘缓存。'
+            if ($Force) { Write-Host '已清理内存盘缓存文件。' }
+            return
+        } catch {
+            $problem = $_.Exception.Message
+            if ($problem -match '检测到游戏启动') { Log ('清理中止：' + $problem); if ($Force) { throw }; return }
+            $transient = Test-TransientCleanError $_
+            $state | Add-Member -NotePropertyName cleanFailures -NotePropertyValue ([int]$state.cleanFailures + 1) -Force
+            $state | Add-Member -NotePropertyName cleanLastError -NotePropertyValue $problem -Force
+            if ($transient -and [int]$state.cleanFailures -lt 3) {
+                SaveState $state
+                Log ('清理遇到文件占用（第 {0} 次），稍后重试：{1}' -f $state.cleanFailures, $problem)
+                if ($Force) { Write-Warning ('缓存文件正被占用，请退出游戏和启动器后重试：' + $problem) }
+                return
+            }
+            $reason = if ($transient) { '连续 3 次因文件占用失败：' + $problem } else { '配置检查失败：' + $problem }
+            Pause-CleanTask $state $reason
+            SaveState $state
+            if ($Force) { throw ('自动清理已暂停：' + $reason) }
             return
         }
-        if (-not (Test-Path -LiteralPath ($state.letter + ':\'))) { if ($Force) { Write-Host '内存盘未启动。' }; return }
-        AssertOwnDisk $state
-        $drive = [IO.DriveInfo]::new($state.letter)
-        if (-not $Force -and $drive.AvailableFreeSpace -ge 550MB) { return }
-        foreach ($entry in $state.entries) {
-            $link = Get-Item -LiteralPath $entry.path -Force -ErrorAction SilentlyContinue
-            if (!$link -or $link.LinkType -ne 'Junction' -or $link.Target -ine $entry.target) { throw '联接状态不符，停止清理。' }
-            Get-ChildItem -LiteralPath $entry.target -File -Force -ErrorAction Stop | ForEach-Object {
-                if (RunningGame) { throw '检测到游戏启动，停止清理。' }
-                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
-            }
-        }
-        Log '空闲时清理了内存盘缓存。'
-        if ($Force) { Write-Host '已清理内存盘缓存文件。' }
-        return
     }
     if ($Action -eq 'Restore') {
         RestoreInstallation $state
